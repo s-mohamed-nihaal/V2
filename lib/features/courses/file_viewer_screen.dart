@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 import 'package:chewie/chewie.dart';
+import 'data/course_repository.dart';
 import 'data/material_model.dart';
 import '../../core/theme/app_theme.dart';
 import '../profile/data/downloads_repository.dart';
@@ -28,6 +29,8 @@ class _FileViewerScreenState extends ConsumerState<FileViewerScreen> with Screen
   bool _videoLoading = true;
   bool _isError = false;
   String? _errorMessage;
+  bool _checkingAccess = true;
+  bool _hasAccess = false;
 
   @override
   void initState() {
@@ -36,7 +39,36 @@ class _FileViewerScreenState extends ConsumerState<FileViewerScreen> with Screen
         widget.material.resolvedUrl.toLowerCase().contains('.mp4') ||
         widget.material.resolvedUrl.toLowerCase().contains('.mkv');
 
-    if (_isVideo) _initializeVideo();
+    _verifyAccessAndInit();
+  }
+
+  Future<void> _verifyAccessAndInit() async {
+    if (widget.material.isFree) {
+      if (mounted) {
+        setState(() {
+          _hasAccess = true;
+          _checkingAccess = false;
+        });
+      }
+      if (_isVideo) _initializeVideo();
+      return;
+    }
+
+    final verified = await ref.read(courseRepositoryProvider).hasVerifiedPremiumAccess(
+          year: widget.material.year,
+          subject: widget.material.subject,
+          subjectId: widget.material.subjectId,
+        );
+
+    if (!mounted) return;
+    setState(() {
+      _hasAccess = verified;
+      _checkingAccess = false;
+    });
+
+    if (verified && _isVideo) {
+      _initializeVideo();
+    }
   }
 
   Future<void> _initializeVideo() async {
@@ -76,6 +108,7 @@ class _FileViewerScreenState extends ConsumerState<FileViewerScreen> with Screen
   }
 
   Future<void> _handleSaveToDownloads() async {
+    if (!_hasAccess) return;
     try {
       await ref.read(downloadsRepositoryProvider).addDownload({
         'id': widget.material.id,
@@ -88,6 +121,7 @@ class _FileViewerScreenState extends ConsumerState<FileViewerScreen> with Screen
         'file_name': widget.material.fileName,
         'media_type': widget.material.mediaType ?? 'pdf',
         'storage_path': widget.material.storagePath,
+        'access_type': widget.material.accessType,
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -114,25 +148,78 @@ class _FileViewerScreenState extends ConsumerState<FileViewerScreen> with Screen
         widget.material.fileName.replaceAll('_', ' ');
 
     return Scaffold(
-      backgroundColor: _isVideo ? Colors.black : Colors.white,
+      backgroundColor: (_isVideo && _hasAccess) ? Colors.black : Colors.white,
       appBar: AppBar(
         title: Text(title, overflow: TextOverflow.ellipsis),
-        backgroundColor: _isVideo ? Colors.black : null,
-        foregroundColor: _isVideo ? Colors.white : null,
+        backgroundColor: (_isVideo && _hasAccess) ? Colors.black : null,
+        foregroundColor: (_isVideo && _hasAccess) ? Colors.white : null,
         elevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.download_rounded),
-            tooltip: 'Save to Downloads',
-            onPressed: _handleSaveToDownloads,
-          ),
+          if (_hasAccess)
+            IconButton(
+              icon: const Icon(Icons.download_rounded),
+              tooltip: 'Save to Downloads',
+              onPressed: _handleSaveToDownloads,
+            ),
         ],
       ),
-      body: _isError
-          ? _buildErrorState()
-          : _isVideo
-              ? _buildVideoPlayer()
-              : PlatformPdfViewer(url: widget.material.resolvedUrl),
+      body: _checkingAccess
+          ? const Center(child: CircularProgressIndicator())
+          : !_hasAccess
+              ? _buildAccessDeniedState()
+              : _isError
+                  ? _buildErrorState()
+                  : _isVideo
+                      ? _buildVideoPlayer()
+                      : PlatformPdfViewer(url: widget.material.resolvedUrl),
+    );
+  }
+
+  Widget _buildAccessDeniedState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: AppTheme.accentColor.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.lock_rounded,
+                color: AppTheme.accentColor,
+                size: 48,
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Premium Content Locked',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'A verified payment is required to view this premium material.',
+              style: TextStyle(color: Colors.grey),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            ElevatedButton(
+              onPressed: () => context.pop(),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primaryColor,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: const Text('Go Back'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

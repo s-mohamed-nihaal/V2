@@ -6,10 +6,6 @@ import '../../core/constants/app_data.dart';
 import '../../core/widgets/premium_image.dart';
 import 'data/course_repository.dart';
 import 'data/course_model.dart';
-import '../../core/services/payment_status_service.dart';
-import '../auth/data/auth_repository.dart';
-import '../../core/providers/payment_provider.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 class CoursesScreen extends ConsumerStatefulWidget {
   const CoursesScreen({super.key});
@@ -125,7 +121,6 @@ class _CoursesScreenState extends ConsumerState<CoursesScreen>
 
   Widget _buildYearList(String year) {
     final coursesAsync = ref.watch(coursesByYearProvider(year));
-    final unlockedAsync = ref.watch(unlockedSubjectsProvider);
 
     return coursesAsync.when(
       loading: () => ListView.builder(
@@ -142,7 +137,6 @@ class _CoursesScreenState extends ConsumerState<CoursesScreen>
         return RefreshIndicator(
           onRefresh: () async {
             ref.invalidate(coursesByYearProvider(year));
-            ref.invalidate(unlockedSubjectsProvider);
           },
           child: ListView.builder(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
@@ -150,15 +144,9 @@ class _CoursesScreenState extends ConsumerState<CoursesScreen>
             itemCount: filteredCourses.length,
             itemBuilder: (context, index) {
               final course = filteredCourses[index];
-              final subjectNameForMatching = course.subject ?? course.title;
-              final isUnlocked = unlockedAsync.maybeWhen(
-                data: (set) => set.contains(subjectNameForMatching) || set.contains('ALL_$year'),
-                orElse: () => false,
-              );
-
               final subjectIdToMatch = course.subjectId;
               final subjectName = (course.subject ?? course.title).toLowerCase().replaceAll('notes', '').trim();
-              
+
               final staticSubject = AppData.curriculum[year]?.firstWhere(
                 (s) => s.id == subjectIdToMatch,
                 orElse: () => AppData.curriculum[year]!.firstWhere(
@@ -167,9 +155,8 @@ class _CoursesScreenState extends ConsumerState<CoursesScreen>
                 ),
               );
 
-              return _PremiumSubjectCard(
+              return _SubjectNoteCard(
                 course: course,
-                isUnlocked: isUnlocked,
                 imageUrl: staticSubject?.imageUrl ?? '',
               );
             },
@@ -180,25 +167,22 @@ class _CoursesScreenState extends ConsumerState<CoursesScreen>
   }
 }
 
-class _PremiumSubjectCard extends StatefulWidget {
+class _SubjectNoteCard extends StatefulWidget {
   final Course course;
-  final bool isUnlocked;
   final String imageUrl;
 
-  const _PremiumSubjectCard({
+  const _SubjectNoteCard({
     required this.course,
-    required this.isUnlocked,
     required this.imageUrl,
   });
 
   @override
-  State<_PremiumSubjectCard> createState() => _PremiumSubjectCardState();
+  State<_SubjectNoteCard> createState() => _SubjectNoteCardState();
 }
 
-class _PremiumSubjectCardState extends State<_PremiumSubjectCard> with SingleTickerProviderStateMixin {
+class _SubjectNoteCardState extends State<_SubjectNoteCard> with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _scaleAnimation;
-  bool _isUpdating = false;
 
   @override
   void initState() {
@@ -213,277 +197,94 @@ class _PremiumSubjectCardState extends State<_PremiumSubjectCard> with SingleTic
     super.dispose();
   }
 
-  void _onTap(WidgetRef ref) async {
-    if (_isUpdating) return;
-    
+  void _openSubjectPage() {
     final subjectName = widget.course.subject ?? widget.course.title;
-    
-    if (widget.isUnlocked) {
-      if (mounted) {
-        context.push(
-          '/subject_materials',
-          extra: {
-            'year': widget.course.year, 
-            'subject': subjectName,
-            'subject_id': widget.course.subjectId, // Pass subject_id
-          },
-        );
-      }
-      return;
-    }
-    
-    final user = Supabase.instance.client.auth.currentUser;
-    
-    if (user == null) {
-      if (mounted) context.push('/login');
-      return;
-    }
-
-    setState(() => _isUpdating = true);
-
-    try {
-      // 1. Check purchases table for active subscription
-      final data = await Supabase.instance.client
-          .from('purchases')
-          .select()
-          .eq('user_id', user.id)
-          .eq('course_name', subjectName)
-          .order('purchased_at', ascending: false)
-          .limit(1);
-
-      if (data.isNotEmpty) {
-        final purchase = data.first;
-        final validUntilStr = purchase['valid_until'] as String?;
-        final status = purchase['status'] as String? ?? 'active';
-        
-        final validUntil = validUntilStr != null ? DateTime.tryParse(validUntilStr) : null;
-        final isActive = validUntil != null && DateTime.now().isBefore(validUntil) && status == 'active';
-
-        if (isActive) {
-          // Valid active purchase exists
-          setState(() => _isUpdating = false);
-          if (mounted) {
-            context.push(
-              '/subject_materials',
-              extra: {
-                'year': widget.course.year, 
-                'subject': subjectName,
-                'subject_id': widget.course.subjectId, // Pass subject_id
-              },
-            );
-          }
-          return;
-        } else {
-          // Purchase exists but is expired
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Subscription Expired. Please repurchase to access.'),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('Error validating subscription: $e');
-    }
-
-    // No valid purchase found or expired, proceed to payment
-    _initiatePayment(ref, subjectName);
-  }
-
-  void _initiatePayment(WidgetRef ref, String subjectName) async {
-    final profile = ref.read(userProfileProvider).value;
-    final paymentService = ref.read(paymentServiceProvider);
-
-    paymentService.init(
-      onSuccess: (paymentId, orderId) async {
-        setState(() => _isUpdating = true);
-        try {
-          await ref.read(courseRepositoryProvider).purchaseCourse(
-            subjectName: subjectName,
-            courseId: widget.course.id,
-            paymentId: paymentId,
-            amount: widget.course.price.toInt(),
-          );
-
-          await ref.read(paymentStatusServiceProvider).savePurchase(
-            paymentId: paymentId,
-            orderId: orderId,
-            bundleName: subjectName,
-          );
-
-          ref.invalidate(unlockedSubjectsProvider);
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Payment successful! $subjectName unlocked for 30 days.'),
-                backgroundColor: Colors.green,
-                behavior: SnackBarBehavior.floating,
-                duration: const Duration(seconds: 4),
-              ),
-            );
-          }
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error syncing purchase: $e')));
-          }
-        } finally {
-          if (mounted) setState(() => _isUpdating = false);
-        }
+    context.push(
+      '/subject_notes',
+      extra: {
+        'year': widget.course.year,
+        'subject': subjectName,
+        'subject_id': widget.course.subjectId,
+        'course': widget.course.toJson(),
+        'image_url': widget.imageUrl,
       },
-      onFailure: (message) {
-        if (mounted) {
-          setState(() => _isUpdating = false);
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $message')));
-        }
-      }
     );
-
-    try {
-      await paymentService.purchaseSubject(
-        subjectId: widget.course.id,
-        subjectName: subjectName,
-        amount: widget.course.price.toDouble(),
-        userEmail: profile?['email'] ?? '',
-        userName: profile?['phone'] ?? profile?['contact'] ?? '',
-      );
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isUpdating = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Checkout Error: $e')));
-      }
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Consumer(
-      builder: (context, ref, child) => GestureDetector(
-        onTapDown: (_) => _controller.forward(),
-        onTapUp: (_) {
-          _controller.reverse();
-          _onTap(ref);
-        },
-        onTapCancel: () => _controller.reverse(),
-        child: AnimatedBuilder(
-          animation: _scaleAnimation,
-          builder: (context, child) => Transform.scale(
-            scale: _scaleAnimation.value,
-            child: child,
-          ),
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.05),
-                  blurRadius: 15,
-                  offset: const Offset(0, 5),
-                )
-              ],
-              border: Border.all(color: Colors.grey.shade100),
-            ),
-            child: Row(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: PremiumImage(
-                    imageUrl: widget.imageUrl,
-                    width: 72,
-                    height: 72,
-                    borderRadius: 14,
-                    fallbackIcon: Icons.menu_book_rounded,
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.course.subject ?? widget.course.title,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        widget.isUnlocked ? 'Unlocked ✓' : 'Tap to unlock',
-                        style: TextStyle(
-                            color: widget.isUnlocked ? Colors.green : Colors.grey,
-                            fontSize: 12,
-                            fontWeight: widget.isUnlocked ? FontWeight.bold : FontWeight.normal),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: _buildActionState(),
-                ),
-              ],
-            ),
-          ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _controller.forward(),
+      onTapUp: (_) {
+        _controller.reverse();
+        _openSubjectPage();
+      },
+      onTapCancel: () => _controller.reverse(),
+      child: AnimatedBuilder(
+        animation: _scaleAnimation,
+        builder: (context, child) => Transform.scale(
+          scale: _scaleAnimation.value,
+          child: child,
         ),
-      ),
-    );
-  }
-
-  Widget _buildActionState() {
-    if (_isUpdating) {
-      return const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
-    }
-
-    return widget.isUnlocked ? _buildArrow() : _buildPriceButton();
-  }
-
-  Widget _buildArrow() {
-    return TweenAnimationBuilder<double>(
-      duration: const Duration(milliseconds: 500),
-      tween: Tween(begin: 0.0, end: 1.0),
-      curve: Curves.elasticOut,
-      builder: (context, value, child) => Transform.scale(
-        scale: value,
         child: Container(
-          width: 44,
-          height: 44,
+          margin: const EdgeInsets.only(bottom: 16),
           decoration: BoxDecoration(
-            gradient: AppTheme.primaryGradient,
-            shape: BoxShape.circle,
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
-                color: AppTheme.primaryColor.withValues(alpha: 0.3),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 15,
+                offset: const Offset(0, 5),
               )
             ],
+            border: Border.all(color: Colors.grey.shade100),
           ),
-          child: const Icon(Icons.arrow_forward_rounded, size: 22, color: Colors.white),
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: PremiumImage(
+                  imageUrl: widget.imageUrl,
+                  width: 72,
+                  height: 72,
+                  borderRadius: 14,
+                  fallbackIcon: Icons.menu_book_rounded,
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.course.subject ?? widget.course.title,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      widget.course.year,
+                      style: TextStyle(
+                        color: Colors.grey.shade600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  size: 16,
+                  color: Colors.grey.shade400,
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildPriceButton() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        gradient: AppTheme.accentGradient,
-        borderRadius: BorderRadius.circular(30), // Pill shape
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.accentColor.withValues(alpha: 0.3),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
-      ),
-      child: Text(
-        '₹${widget.course.price.toInt()}',
-        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
       ),
     );
   }

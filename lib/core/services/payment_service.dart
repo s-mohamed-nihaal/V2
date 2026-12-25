@@ -59,18 +59,26 @@ class PaymentService {
     required double amount,
     required String userEmail,
     required String userName,
+    // bundleTitle is the exact course title in the DB (e.g. 'First Year Combo Package').
+    // When bundleId is an empty string (orElse fallback), the Edge Function uses
+    // bundleTitle to do a title-based lookup instead.
+    String? bundleTitle,
   }) async {
+    // Use bundleTitle if bundleId is empty (DB row not found by title match in UI)
+    final effectiveItemId = bundleId.trim().isNotEmpty ? bundleId : (bundleTitle ?? bundleName);
+
     _setPurchaseDetails(
       name: bundleName,
       amount: amount,
       type: 'bundle',
-      itemId: bundleId,
+      itemId: effectiveItemId,
     );
 
     await _createOrderAndPay(
       amount: amount,
       type: 'bundle',
-      itemId: bundleId,
+      itemId: effectiveItemId,
+      bundleTitle: bundleTitle ?? bundleName,
       description: 'Bundle: $bundleName',
       userEmail: userEmail,
       userName: userName,
@@ -102,6 +110,8 @@ class PaymentService {
     required String description,
     required String userEmail,
     required String userName,
+    // bundleTitle: optional bundle title for title-based server-side lookup
+    String? bundleTitle,
   }) async {
     try {
       final client = Supabase.instance.client;
@@ -111,21 +121,33 @@ class PaymentService {
         throw Exception('Please sign in before making a purchase.');
       }
 
-      // Convert rupees to paise once.
-      final amountInPaise = 500;
-      debugPrint('TEST AMOUNT: ₹${amountInPaise / 100}');
+      // If a captured payment already exists for this item, settle it
+      // instead of asking the user to pay again.
+      final recoveredId = await _recoverCapturedPayment(type, itemId);
+      if (recoveredId != null) {
+        _onExternalSuccess?.call(recoveredId['paymentId']!, recoveredId['orderId']!);
+        return;
+      }
 
       debugPrint('Creating Razorpay order: type=$type, itemId=$itemId');
 
+      // The server derives the price from the courses table.
+      // Do NOT send a client-supplied amount; the server ignores it.
+      // bundleTitle is sent when itemId may be empty (orElse fallback) so the
+      // server can resolve the bundle by title instead of UUID.
+      final body = <String, dynamic>{
+        'currency': 'INR',
+        'type': type,
+        'itemId': itemId,
+        'receipt': 'rcpt_${DateTime.now().millisecondsSinceEpoch}',
+      };
+      if (bundleTitle != null && bundleTitle.trim().isNotEmpty) {
+        body['bundleTitle'] = bundleTitle.trim();
+      }
+
       final response = await client.functions.invoke(
         'create-razorpay-order',
-        body: {
-          'amount': amountInPaise,
-          'currency': 'INR',
-          'type': type,
-          'itemId': itemId,
-          'receipt': 'rcpt_${DateTime.now().millisecondsSinceEpoch}',
-        },
+        body: body,
       );
 
       final data = response.data;
@@ -141,16 +163,19 @@ class PaymentService {
       }
 
       final orderId = data['id'] as String;
-      final returnedAmount = data['amount'];
 
-      if (returnedAmount is! num || returnedAmount != amountInPaise) {
-        throw Exception(
-          'The order amount could not be confirmed. Please try again.',
-        );
+      // The server is the authoritative price source (courses.price → paise).
+      // Accept whatever the server returned; do not assert against a client value.
+      final returnedAmount = data['amount'];
+      if (returnedAmount is! num || returnedAmount <= 0) {
+        throw Exception('The order amount returned by the server is invalid. Please try again.');
       }
+      final serverAmountPaise = returnedAmount.toInt();
+
+      debugPrint('Order created: $orderId, amount: ₹${serverAmountPaise / 100}');
 
       await _razorpay.openCheckout(
-        amountInPaise: amountInPaise,
+        amountInPaise: serverAmountPaise,
         name: 'Unani Academy',
         description: description.length > 255
             ? description.substring(0, 255)
@@ -196,25 +221,33 @@ class PaymentService {
       // The backend must verify the signature, confirm the payment,
       // validate the order and price, and create the purchase record.
       // Flutter must not insert directly into the purchases table.
-      final response = await client.functions.invoke(
-        'verify-razorpay-payment',
-        body: {
-          'paymentId': paymentId,
-          'orderId': orderId,
-          'signature': signature,
-          'type': _selectedType,
-          'itemId': _selectedItemId,
-        },
-      );
+      Map? data;
+      for (var attempt = 0; attempt < 4; attempt++) {
+        final response = await client.functions.invoke(
+          'verify-razorpay-payment',
+          body: {
+            'paymentId': paymentId,
+            'orderId': orderId,
+            'signature': signature,
+            'type': _selectedType,
+            'itemId': _selectedItemId,
+          },
+        );
+        data = response.data is Map ? response.data as Map : null;
+        // Capture can lag the checkout callback; retry while pending.
+        if (data?['pending'] != true) break;
+        await Future.delayed(const Duration(seconds: 3));
+      }
 
-      final data = response.data;
-
-      if (data is! Map || data['verified'] != true) {
-        final message = data is Map && data['error'] != null
-            ? data['error'].toString()
-            : 'Payment could not be verified. Contact support if money was deducted.';
-
-        throw Exception(message);
+      if (data == null || data['verified'] != true) {
+        if (data?['pending'] == true) {
+          _onExternalError?.call(
+            'Payment received and awaiting confirmation. '
+            'Do not pay again; reopen this screen in a minute.',
+          );
+          return;
+        }
+        throw Exception(data?['error']?.toString() ?? 'Payment could not be verified.');
       }
 
       debugPrint('Payment verified by server: $paymentId');
@@ -231,6 +264,30 @@ class PaymentService {
     } finally {
       _isVerifyingPayment = false;
     }
+  }
+
+  /// Asks the server whether a captured payment already exists for this
+  /// user+item. Returns {paymentId, orderId} if it was settled, else null.
+  Future<Map<String, String>?> _recoverCapturedPayment(
+    String type,
+    String itemId,
+  ) async {
+    try {
+      final res = await Supabase.instance.client.functions.invoke(
+        'verify-razorpay-payment',
+        body: {'recover': true, 'type': type, 'itemId': itemId},
+      );
+      final d = res.data;
+      if (d is Map && d['verified'] == true) {
+        return {
+          'paymentId': d['paymentId'].toString(),
+          'orderId': d['orderId'].toString(),
+        };
+      }
+    } catch (e) {
+      debugPrint('Payment recovery check skipped: $e');
+    }
+    return null;
   }
 
   void _handlePaymentError(String message) {

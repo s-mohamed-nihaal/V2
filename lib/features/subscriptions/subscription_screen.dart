@@ -27,12 +27,42 @@ class SubscriptionScreen extends ConsumerWidget {
               ),
               error: (e, _) => Center(child: Text('Error loading bundles: $e')),
               data: (courses) {
-                final year1Combo = courses.firstWhere((c) => c.title == 'First Year Combo Package',
-                    orElse: () => Course(id: '', title: 'First Year Combo', price: 800, year: 'First Year', fileUrl: '', createdAt: DateTime.now()));
-                final year2Combo = courses.firstWhere((c) => c.title == 'Second Year Combo Package',
-                    orElse: () => Course(id: '', title: 'Second Year Combo', price: 999, year: 'Second Year', fileUrl: '', createdAt: DateTime.now()));
-                final finalYearCombo = courses.firstWhere((c) => c.title == 'Final Year Combo Package',
-                    orElse: () => Course(id: '', title: 'Final Year Combo', price: 1500, year: 'Final Year', fileUrl: '', createdAt: DateTime.now()));
+                final year1Combo = courses.firstWhere(
+                  (c) => c.title == 'First Year Combo Package' || c.subjectId == 'package_first_year',
+                  orElse: () => Course(
+                    id: 'package_first_year',
+                    title: 'First Year Combo Package',
+                    subjectId: 'package_first_year',
+                    price: 800,
+                    year: 'First Year',
+                    fileUrl: '',
+                    createdAt: DateTime.now(),
+                  ),
+                );
+                final year2Combo = courses.firstWhere(
+                  (c) => c.title == 'Second Year Combo Package' || c.subjectId == 'package_second_year',
+                  orElse: () => Course(
+                    id: 'package_second_year',
+                    title: 'Second Year Combo Package',
+                    subjectId: 'package_second_year',
+                    price: 999,
+                    year: 'Second Year',
+                    fileUrl: '',
+                    createdAt: DateTime.now(),
+                  ),
+                );
+                final finalYearCombo = courses.firstWhere(
+                  (c) => c.title == 'Final Year Combo Package' || c.subjectId == 'package_final_year',
+                  orElse: () => Course(
+                    id: 'package_final_year',
+                    title: 'Final Year Combo Package',
+                    subjectId: 'package_final_year',
+                    price: 1500,
+                    year: 'Final Year',
+                    fileUrl: '',
+                    createdAt: DateTime.now(),
+                  ),
+                );
 
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
@@ -199,7 +229,7 @@ class _AnimatedBundleCardState extends ConsumerState<_AnimatedBundleCard> with S
 
   void _onUnlock(WidgetRef ref) async {
     if (_isUpdating) return;
-    
+
     setState(() => _isUpdating = true);
 
     final paymentService = ref.read(paymentServiceProvider);
@@ -220,6 +250,9 @@ class _AnimatedBundleCardState extends ConsumerState<_AnimatedBundleCard> with S
       await paymentService.purchaseBundle(
         bundleId: widget.course.id,
         bundleName: widget.course.title,
+        // Pass the canonical DB title so the server can resolve by title
+        // if the UUID lookup were ever to fail.
+        bundleTitle: widget.course.title,
         amount: widget.course.price.toDouble(),
         userEmail: profile?['email'] ?? '',
         userName: profile?['name'] ?? '',

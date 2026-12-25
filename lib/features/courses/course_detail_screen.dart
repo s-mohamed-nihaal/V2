@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/theme/app_theme.dart';
 import 'data/course_repository.dart';
 import 'data/material_model.dart';
@@ -22,6 +23,9 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
   bool _isPurchased = false;
   bool _isLoading = true;
 
+  bool get _redirectToPremiumPdfs =>
+      widget.course['redirect_to_premium_pdfs'] == true;
+
   @override
   void initState() {
     super.initState();
@@ -36,10 +40,22 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
   Future<void> _checkPurchaseStatus() async {
     final subjectName = widget.course['subject'] ?? widget.course['title'] ?? '';
     final year = widget.course['year'] as String? ?? '';
-    
-    final unlocked = await ref.read(courseRepositoryProvider).fetchUnlockedSubjectNames();
-    final isUnlocked = unlocked.contains(subjectName) || unlocked.contains('ALL_$year');
-    
+    final subjectId = widget.course['subject_id'] as String?;
+    final courseId = widget.course['id'] as String?;
+
+    final bool isUnlocked;
+    if (_redirectToPremiumPdfs) {
+      isUnlocked = await ref.read(courseRepositoryProvider).hasVerifiedPremiumAccess(
+            year: year,
+            subject: subjectName.toString(),
+            subjectId: subjectId,
+            courseId: courseId,
+          );
+    } else {
+      final unlocked = await ref.read(courseRepositoryProvider).fetchUnlockedSubjectNames();
+      isUnlocked = unlocked.contains(subjectName) || unlocked.contains('ALL_$year');
+    }
+
     if (mounted) {
       setState(() {
         _isPurchased = isUnlocked;
@@ -48,20 +64,41 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
     }
   }
 
+  void _navigateToPremiumPdfs() {
+    final subjectName = widget.course['subject'] as String? ??
+        widget.course['title'] as String? ??
+        '';
+    final year = widget.course['year'] as String? ?? '';
+    context.pushReplacement(
+      '/premium_pdfs',
+      extra: {
+        'year': year,
+        'subject': subjectName,
+        'subject_id': widget.course['subject_id'],
+        'course': widget.course,
+      },
+    );
+  }
+
   void _handleAction() async {
-    // Re-check plan active status
-    final isPlanActive = await ref.read(paymentStatusServiceProvider).isPlanActive();
-    final prefs = await ref.read(paymentStatusServiceProvider).getPurchaseDetails();
-    final wasPurchased = prefs['is_purchased'] ?? false;
-
-    if (wasPurchased && !isPlanActive) {
-      if (mounted) {
-        showExpiryDialog(context, ref);
-      }
-      return;
-    }
-
     if (_isPurchased) {
+      if (_redirectToPremiumPdfs) {
+        if (mounted) _navigateToPremiumPdfs();
+        return;
+      }
+
+      // Preserve existing expiry check for legacy course flow
+      final isPlanActive = await ref.read(paymentStatusServiceProvider).isPlanActive();
+      final prefs = await ref.read(paymentStatusServiceProvider).getPurchaseDetails();
+      final wasPurchased = prefs['is_purchased'] ?? false;
+
+      if (wasPurchased && !isPlanActive) {
+        if (mounted) {
+          showExpiryDialog(context, ref);
+        }
+        return;
+      }
+
       if (mounted) {
         context.push(
           '/file_viewer',
@@ -69,6 +106,7 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
             id: widget.course['id'] as String? ?? '',
             year: widget.course['year'] as String? ?? '',
             subject: widget.course['subject'] as String? ?? '',
+            subjectId: widget.course['subject_id'] as String?,
             fileName: widget.course['title'] as String? ?? 'document',
             fileUrl: widget.course['file_url'] as String? ?? '',
             storagePath: '',
@@ -83,13 +121,19 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
     } else {
       if (_isLoading) return;
 
+      if (_redirectToPremiumPdfs &&
+          Supabase.instance.client.auth.currentUser == null) {
+        if (mounted) context.push('/login');
+        return;
+      }
+
       final priceRaw = widget.course['price'];
       final price = priceRaw is num ? priceRaw.toDouble() : double.tryParse(priceRaw.toString()) ?? 0.0;
       final subjectName = widget.course['subject'] ?? widget.course['title'] ?? 'Course';
       final profile = ref.read(userProfileProvider).value;
 
       final paymentService = ref.read(paymentServiceProvider);
-      
+
       paymentService.init(
         onSuccess: (paymentId, orderId) async {
           setState(() => _isLoading = true);
@@ -108,6 +152,10 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
             );
 
             ref.invalidate(unlockedSubjectsProvider);
+            ref.invalidate(purchaseHistoryProvider);
+            ref.read(purchaseStatusNotifierProvider.notifier).state++;
+            await _checkPurchaseStatus();
+
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -115,7 +163,9 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
                   backgroundColor: Colors.green,
                 ),
               );
-              _checkPurchaseStatus();
+              if (_redirectToPremiumPdfs) {
+                _navigateToPremiumPdfs();
+              }
             }
           } catch (e) {
             if (mounted) {
@@ -309,7 +359,9 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
                         Icon(_isPurchased ? Icons.menu_book : Icons.shopping_cart),
                         const SizedBox(width: 12),
                         Text(
-                          _isPurchased ? 'VIEW MATERIAL' : 'BUY NOW — ₹${price.toStringAsFixed(0)}',
+                          _isPurchased
+                              ? (_redirectToPremiumPdfs ? 'OPEN PREMIUM PDFS' : 'VIEW MATERIAL')
+                              : 'BUY NOW — ₹${price.toStringAsFixed(0)}',
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                         ),
                       ],

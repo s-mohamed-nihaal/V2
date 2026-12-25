@@ -18,11 +18,16 @@ class AdminPanel extends ConsumerStatefulWidget {
 class _AdminPanelState extends ConsumerState<AdminPanel> {
   String? _selectedYear;
   Subject? _selectedSubject;
+  String? _accessType; // Explicit selection: 'free' or 'premium'
   String _mediaType = 'pdf'; // 'pdf' or 'video'
+  final TextEditingController _titleController = TextEditingController();
 
   /// Content file (PDF or Video)
   String? _cleanFileName;
   Uint8List? _fileBytes;
+
+  /// Optional extra PDFs / attachments
+  List<AttachmentUploadFile> _attachments = [];
 
   /// Optional Thumbnail
   String? _thumbFileName;
@@ -30,12 +35,26 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
 
   bool _isUploading = false;
 
+  @override
+  void dispose() {
+    _titleController.dispose();
+    super.dispose();
+  }
+
   // ── File Picker ─────────────────────────────────────────────────────────────
 
   void _pickFile() async {
+    if (_accessType == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please choose Free or Premium first')),
+      );
+      return;
+    }
+
+    final allowVideo = _accessType == MaterialModel.accessPremium && _mediaType == 'video';
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: _mediaType == 'video' ? ['mp4', 'mkv', 'mov'] : ['pdf'],
+      allowedExtensions: allowVideo ? ['mp4', 'mkv', 'mov'] : ['pdf'],
       withData: true,
     );
 
@@ -47,6 +66,36 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
         _fileBytes = result.files.single.bytes;
         _cleanFileName = clean;
       });
+    }
+  }
+
+  void _pickAttachments() async {
+    if (_accessType == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please choose Free or Premium first')),
+      );
+      return;
+    }
+
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg', 'doc', 'docx', 'ppt', 'pptx', 'txt'],
+      allowMultiple: true,
+      withData: true,
+    );
+
+    if (result != null && result.files.isNotEmpty) {
+      final picked = <AttachmentUploadFile>[];
+      for (final f in result.files) {
+        if (f.bytes != null) {
+          picked.add(AttachmentUploadFile(fileName: f.name, bytes: f.bytes!));
+        }
+      }
+      if (picked.isNotEmpty) {
+        setState(() {
+          _attachments = [..._attachments, ...picked];
+        });
+      }
     }
   }
 
@@ -69,13 +118,21 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
   void _handlePublish() async {
     if (_selectedYear == null ||
         _selectedSubject == null ||
+        _accessType == null ||
         _fileBytes == null ||
         _cleanFileName == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select year, subject and attach a file')),
+        const SnackBar(
+          content: Text('Please select year, subject, Free/Premium tier, and attach a file'),
+        ),
       );
       return;
     }
+
+    // Premium content can only be posted when _accessType == MaterialModel.accessPremium,
+    // and Free content forces pdf mediaType.
+    final effectiveMediaType =
+        _accessType == MaterialModel.accessFree ? 'pdf' : _mediaType;
 
     setState(() => _isUploading = true);
 
@@ -83,15 +140,20 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
       final savedName = await ref.read(courseRepositoryProvider).uploadMedia(
             year: _selectedYear!,
             subject: _selectedSubject!.name,
-            subjectId: _selectedSubject!.id, // Pass subjectId
-            mediaType: _mediaType,
+            subjectId: _selectedSubject!.id,
+            mediaType: effectiveMediaType,
+            accessType: _accessType!,
             mainFileName: _cleanFileName!,
             mainFileBytes: _fileBytes!,
+            title: _titleController.text.trim(),
+            attachments: _attachments,
             thumbFileName: _thumbFileName,
             thumbBytes: _thumbBytes,
           );
 
       if (mounted) {
+        final sectionLabel =
+            _accessType == MaterialModel.accessFree ? 'Free Content' : 'Premium Content';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Row(
@@ -100,7 +162,7 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Published: $savedName',
+                    'Published to $sectionLabel: $savedName',
                     style: const TextStyle(fontWeight: FontWeight.w600),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -118,9 +180,13 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
         setState(() {
           _cleanFileName = null;
           _fileBytes = null;
+          _attachments = [];
           _thumbFileName = null;
           _thumbBytes = null;
           _selectedSubject = null;
+          _accessType = null;
+          _mediaType = 'pdf';
+          _titleController.clear();
         });
       }
     } catch (e) {
@@ -211,6 +277,14 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
   }
 
   Widget _buildUploadSection() {
+    final isFree = _accessType == MaterialModel.accessFree;
+    final isPremium = _accessType == MaterialModel.accessPremium;
+    final canPublish = !_isUploading &&
+        _selectedYear != null &&
+        _selectedSubject != null &&
+        _accessType != null &&
+        _fileBytes != null;
+
     return Padding(
       padding: const EdgeInsets.all(24.0),
       child: Column(
@@ -226,7 +300,7 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
           const SizedBox(height: 20),
 
           _buildStepCard(
-            title: '1. Classification & Type',
+            title: '1. Classification',
             icon: Icons.category_rounded,
             content: Column(
               children: [
@@ -251,16 +325,6 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
                   onChanged: (val) => setState(() => _selectedSubject = val),
                   hint: const Text('Choose a subject first'),
                 ),
-                const SizedBox(height: 20),
-                const Text('Content Type:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey)),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    _buildTypeToggle('pdf', 'PDF Document', Icons.picture_as_pdf_rounded),
-                    const SizedBox(width: 12),
-                    _buildTypeToggle('video', 'Video Lecture', Icons.play_circle_fill_rounded),
-                  ],
-                ),
               ],
             ),
           ),
@@ -268,17 +332,139 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
           const SizedBox(height: 16),
 
           _buildStepCard(
-            title: '2. Attach Files',
+            title: '2. Choose Free or Premium',
+            icon: Icons.workspace_premium_rounded,
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select where to save this content:',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    _buildAccessTierCard(
+                      value: MaterialModel.accessFree,
+                      label: 'Free',
+                      subtitle: 'PDFs & attachments\n(Free Content)',
+                      icon: Icons.lock_open_rounded,
+                      activeColor: Colors.green,
+                    ),
+                    const SizedBox(width: 12),
+                    _buildAccessTierCard(
+                      value: MaterialModel.accessPremium,
+                      label: 'Premium',
+                      subtitle: 'Paid files\n(Premium Content)',
+                      icon: Icons.workspace_premium_rounded,
+                      activeColor: AppTheme.accentColor,
+                    ),
+                  ],
+                ),
+                if (isPremium) ...[
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Premium Content Type:',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      _buildTypeToggle('pdf', 'PDF Document', Icons.picture_as_pdf_rounded),
+                      const SizedBox(width: 12),
+                      _buildTypeToggle('video', 'Video Lecture', Icons.play_circle_fill_rounded),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          _buildStepCard(
+            title: '3. Attach Files',
             icon: Icons.attachment_rounded,
             content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                TextField(
+                  controller: _titleController,
+                  decoration: const InputDecoration(
+                    labelText: 'Note Title (Optional)',
+                    hintText: 'e.g. Chapter 1 Notes',
+                  ),
+                ),
+                const SizedBox(height: 16),
                 _buildFilePicker(
-                  title: _mediaType == 'video' ? 'Select Video (MP4)' : 'Select PDF',
+                  title: _accessType == null
+                      ? 'Select Main File (Choose Free or Premium first)'
+                      : (isFree
+                          ? 'Select Free PDF'
+                          : (_mediaType == 'video'
+                              ? 'Select Premium Video (MP4)'
+                              : 'Select Premium PDF')),
                   subtitle: _cleanFileName ?? 'No file chosen',
                   isPicked: _fileBytes != null,
                   onTap: _pickFile,
-                  icon: _mediaType == 'video' ? Icons.movie_rounded : Icons.picture_as_pdf_rounded,
+                  icon: (isPremium && _mediaType == 'video')
+                      ? Icons.movie_rounded
+                      : Icons.picture_as_pdf_rounded,
+                  color: isFree
+                      ? Colors.green
+                      : (isPremium ? AppTheme.accentColor : AppTheme.primaryColor),
                 ),
+                const SizedBox(height: 16),
+                _buildFilePicker(
+                  title: isFree
+                      ? 'Add Attachments / Extra PDFs (Optional)'
+                      : 'Add Attachments / Extra Files (Optional)',
+                  subtitle: _attachments.isEmpty
+                      ? 'PDFs, images, or study attachments'
+                      : '${_attachments.length} attachment${_attachments.length == 1 ? '' : 's'} added',
+                  isPicked: _attachments.isNotEmpty,
+                  onTap: _pickAttachments,
+                  icon: Icons.attach_file_rounded,
+                  color: AppTheme.primaryColor,
+                ),
+                if (_attachments.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ..._attachments.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final att = entry.value;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.insert_drive_file_outlined, size: 16, color: Colors.grey),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              att.fileName,
+                              style: const TextStyle(fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 16, color: Colors.redAccent),
+                            constraints: const BoxConstraints(),
+                            padding: EdgeInsets.zero,
+                            onPressed: () {
+                              setState(() {
+                                _attachments = List.of(_attachments)..removeAt(idx);
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
                 const SizedBox(height: 16),
                 _buildFilePicker(
                   title: 'Select Thumbnail (Optional Image)',
@@ -298,15 +484,22 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
             width: double.infinity,
             height: 54,
             child: ElevatedButton(
-              onPressed: (_isUploading || _fileBytes == null) ? null : _handlePublish,
+              onPressed: canPublish ? _handlePublish : null,
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.primaryColor,
+                backgroundColor: isPremium ? AppTheme.accentColor : AppTheme.primaryColor,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 disabledBackgroundColor: Colors.grey[300],
               ),
               child: _isUploading
                   ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
-                  : const Text('Publish Study Material', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+                  : Text(
+                      isFree
+                          ? 'Publish to Free Content'
+                          : (isPremium
+                              ? 'Publish to Premium Content'
+                              : 'Select Free or Premium to Publish'),
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                    ),
             ),
           ),
         ],
@@ -382,10 +575,39 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
                 title: Text(subjectEntry.key, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
                 children: subjectEntry.value.map((m) {
                   final isVideo = m.mediaType == 'video';
+                  final badgeColor = m.isFree ? Colors.green : AppTheme.accentColor;
+                  final badgeText = m.isFree ? 'FREE' : 'PREMIUM';
+                  final attCount = m.attachments.length;
                   return ListTile(
                     dense: true,
                     leading: Icon(isVideo ? Icons.play_circle_fill_rounded : Icons.picture_as_pdf_rounded, color: isVideo ? Colors.red : Colors.blue, size: 18),
-                    title: Text(m.title ?? m.fileName, style: const TextStyle(fontSize: 13)),
+                    title: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            m.title ?? m.fileName,
+                            style: const TextStyle(fontSize: 13),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            attCount > 0 ? '$badgeText +$attCount' : badgeText,
+                            style: TextStyle(
+                              color: badgeColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     trailing: IconButton(icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 18), onPressed: () => _handleDeleteMaterial(m.id, m.resolvedUrl)),
                   );
                 }).toList(),
@@ -403,11 +625,78 @@ class _AdminPanelState extends ConsumerState<AdminPanel> {
     );
   }
 
+  Widget _buildAccessTierCard({
+    required String value,
+    required String label,
+    required String subtitle,
+    required IconData icon,
+    required Color activeColor,
+  }) {
+    final isSelected = _accessType == value;
+    return Expanded(
+      child: InkWell(
+        onTap: () {
+          setState(() {
+            _accessType = value;
+            if (value == MaterialModel.accessFree && _mediaType == 'video') {
+              _mediaType = 'pdf';
+              _fileBytes = null;
+              _cleanFileName = null;
+            }
+          });
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: isSelected ? activeColor.withValues(alpha: 0.1) : Colors.white,
+            border: Border.all(
+              color: isSelected ? activeColor : Colors.grey[300]!,
+              width: isSelected ? 2 : 1,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, size: 24, color: isSelected ? activeColor : Colors.grey),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? activeColor : Colors.black87,
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: isSelected ? activeColor : Colors.grey[600],
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTypeToggle(String type, String label, IconData icon) {
     final isSelected = _mediaType == type;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _mediaType = type),
+        onTap: () {
+          setState(() {
+            if (_mediaType != type) {
+              _mediaType = type;
+              _fileBytes = null;
+              _cleanFileName = null;
+            }
+          });
+        },
         borderRadius: BorderRadius.circular(8),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),

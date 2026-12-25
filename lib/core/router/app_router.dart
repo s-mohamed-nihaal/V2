@@ -11,6 +11,8 @@ import 'package:unani_academy/features/admin/admin_panel.dart';
 import 'package:unani_academy/features/main/main_screen.dart';
 import 'package:unani_academy/features/courses/course_detail_screen.dart';
 import 'package:unani_academy/features/courses/presentation/subject_materials_screen.dart';
+import 'package:unani_academy/features/courses/presentation/subject_notes_screen.dart';
+import 'package:unani_academy/features/courses/presentation/subject_pdf_screens.dart';
 import 'package:unani_academy/features/courses/file_viewer_screen.dart';
 import 'package:unani_academy/features/courses/data/material_model.dart';
 import 'package:unani_academy/features/profile/downloads_screen.dart';
@@ -84,6 +86,7 @@ final routerProvider = Provider<GoRouter>((ref) {
               id: extra['id'] as String? ?? '',
               year: extra['year'] as String? ?? '',
               subject: extra['subject'] as String? ?? '',
+              subjectId: extra['subject_id'] as String?,
               fileName: extra['title'] as String? ?? 
                         extra['file_name'] as String? ?? 'document',
               fileUrl: extra['url'] as String? ?? 
@@ -91,6 +94,7 @@ final routerProvider = Provider<GoRouter>((ref) {
               storagePath: extra['storage_path'] as String? ?? '',
               mediaType: extra['media_type'] as String? ?? 'pdf',
               title: extra['title'] as String? ?? extra['file_name'] as String?,
+              accessType: (extra['access_type'] as String?) ?? MaterialModel.accessPremium,
               imagePath: null,
               videoPath: null,
               createdAt: DateTime.now(),
@@ -118,6 +122,62 @@ final routerProvider = Provider<GoRouter>((ref) {
             year: data['year'] ?? '',
             subject: data['subject'] ?? '',
             subjectId: data['subject_id'], // Pass subjectId
+          );
+        },
+      ),
+      GoRoute(
+        path: '/subject_notes',
+        name: 'subject_notes',
+        builder: (context, state) {
+          final data = state.extra as Map<String, dynamic>? ?? {};
+          final rawCourse = data['course'];
+          return SubjectNotesScreen(
+            year: data['year'] as String? ?? '',
+            subject: data['subject'] as String? ?? '',
+            subjectId: data['subject_id'] as String?,
+            course: rawCourse is Map<String, dynamic>
+                ? rawCourse
+                : (rawCourse is Map ? Map<String, dynamic>.from(rawCourse) : null),
+            imageUrl: data['image_url'] as String?,
+          );
+        },
+      ),
+      GoRoute(
+        path: '/free_pdfs',
+        name: 'free_pdfs',
+        builder: (context, state) {
+          final data = state.extra as Map<String, dynamic>? ?? {};
+          final rawMaterial = data['material'];
+          MaterialModel? initialMaterial;
+          if (rawMaterial is MaterialModel) {
+            initialMaterial = rawMaterial;
+          } else if (rawMaterial is Map<String, dynamic>) {
+            initialMaterial = MaterialModel.fromJson(rawMaterial);
+          } else if (rawMaterial is Map) {
+            initialMaterial = MaterialModel.fromJson(Map<String, dynamic>.from(rawMaterial));
+          }
+          return FreePdfScreen(
+            year: data['year'] as String? ?? '',
+            subject: data['subject'] as String? ?? '',
+            subjectId: data['subject_id'] as String?,
+            materialId: data['material_id'] as String?,
+            initialMaterial: initialMaterial,
+          );
+        },
+      ),
+      GoRoute(
+        path: '/premium_pdfs',
+        name: 'premium_pdfs',
+        builder: (context, state) {
+          final data = state.extra as Map<String, dynamic>? ?? {};
+          final rawCourse = data['course'];
+          return PremiumPdfScreen(
+            year: data['year'] as String? ?? '',
+            subject: data['subject'] as String? ?? '',
+            subjectId: data['subject_id'] as String?,
+            course: rawCourse is Map<String, dynamic>
+                ? rawCourse
+                : (rawCourse is Map ? Map<String, dynamic>.from(rawCourse) : null),
           );
         },
       ),

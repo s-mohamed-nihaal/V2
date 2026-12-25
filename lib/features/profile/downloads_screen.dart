@@ -118,6 +118,7 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> with Screensh
                       'file_url': item['url'] ?? item['file_url'] ?? '',
                       'storage_path': item['storage_path'] ?? '',
                       'media_type': item['media_type'] ?? 'pdf',
+                      if (item['access_type'] != null) 'access_type': item['access_type'],
                     });
                   },
                 ),

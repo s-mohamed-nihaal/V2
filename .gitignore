@@ -7,3 +7,5 @@ android/key.properties
 build/
 .dart_tool/
 .idea/
+
+supabase/.temp/

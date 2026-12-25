@@ -1,0 +1,319 @@
+diff --git a/lib/core/services/payment_service.dart b/lib/core/services/payment_service.dart
+index 0ee54e9..8dc7ebc 100644
+--- a/lib/core/services/payment_service.dart
++++ b/lib/core/services/payment_service.dart
+@@ -111,6 +111,14 @@ class PaymentService {
+         throw Exception('Please sign in before making a purchase.');
+       }
+ 
++      // If a captured payment already exists for this item, settle it
++      // instead of asking the user to pay again.
++      final recoveredId = await _recoverCapturedPayment(type, itemId);
++      if (recoveredId != null) {
++        _onExternalSuccess?.call(recoveredId['paymentId']!, recoveredId['orderId']!);
++        return;
++      }
++
+       // Convert rupees to paise once.
+       final amountInPaise = 500;
+       debugPrint('TEST AMOUNT: ₹${amountInPaise / 100}');
+@@ -196,25 +204,33 @@ class PaymentService {
+       // The backend must verify the signature, confirm the payment,
+       // validate the order and price, and create the purchase record.
+       // Flutter must not insert directly into the purchases table.
+-      final response = await client.functions.invoke(
+-        'verify-razorpay-payment',
+-        body: {
+-          'paymentId': paymentId,
+-          'orderId': orderId,
+-          'signature': signature,
+-          'type': _selectedType,
+-          'itemId': _selectedItemId,
+-        },
+-      );
+-
+-      final data = response.data;
+-
+-      if (data is! Map || data['verified'] != true) {
+-        final message = data is Map && data['error'] != null
+-            ? data['error'].toString()
+-            : 'Payment could not be verified. Contact support if money was deducted.';
++      Map? data;
++      for (var attempt = 0; attempt < 4; attempt++) {
++        final response = await client.functions.invoke(
++          'verify-razorpay-payment',
++          body: {
++            'paymentId': paymentId,
++            'orderId': orderId,
++            'signature': signature,
++            'type': _selectedType,
++            'itemId': _selectedItemId,
++          },
++        );
++        data = response.data is Map ? response.data as Map : null;
++        // Capture can lag the checkout callback; retry while pending.
++        if (data?['pending'] != true) break;
++        await Future.delayed(const Duration(seconds: 3));
++      }
+ 
+-        throw Exception(message);
++      if (data == null || data['verified'] != true) {
++        if (data?['pending'] == true) {
++          _onExternalError?.call(
++            'Payment received and awaiting confirmation. '
++            'Do not pay again; reopen this screen in a minute.',
++          );
++          return;
++        }
++        throw Exception(data?['error']?.toString() ?? 'Payment could not be verified.');
+       }
+ 
+       debugPrint('Payment verified by server: $paymentId');
+@@ -233,6 +249,30 @@ class PaymentService {
+     }
+   }
+ 
++  /// Asks the server whether a captured payment already exists for this
++  /// user+item. Returns {paymentId, orderId} if it was settled, else null.
++  Future<Map<String, String>?> _recoverCapturedPayment(
++    String type,
++    String itemId,
++  ) async {
++    try {
++      final res = await Supabase.instance.client.functions.invoke(
++        'verify-razorpay-payment',
++        body: {'recover': true, 'type': type, 'itemId': itemId},
++      );
++      final d = res.data;
++      if (d is Map && d['verified'] == true) {
++        return {
++          'paymentId': d['paymentId'].toString(),
++          'orderId': d['orderId'].toString(),
++        };
++      }
++    } catch (e) {
++      debugPrint('Payment recovery check skipped: $e');
++    }
++    return null;
++  }
++
+   void _handlePaymentError(String message) {
+     debugPrint('Razorpay payment error: $message');
+     _onExternalError?.call(message);
+diff --git a/supabase/functions/create-razorpay-order/index.ts b/supabase/functions/create-razorpay-order/index.ts
+index 0f2c100..d9465d8 100644
+--- a/supabase/functions/create-razorpay-order/index.ts
++++ b/supabase/functions/create-razorpay-order/index.ts
+@@ -1,4 +1,5 @@
+ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
++import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+ 
+ const corsHeaders = {
+   "Access-Control-Allow-Origin": "*",
+@@ -81,6 +82,19 @@ serve(async (req) => {
+       );
+     }
+ 
++    // Authenticate the caller so the order can be bound to a user.
++    const admin = createClient(
++      Deno.env.get("SUPABASE_URL")!,
++      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
++    );
++    const token = (req.headers.get("Authorization") ?? "")
++      .replace(/^Bearer\s+/i, "");
++    const { data: authData } = await admin.auth.getUser(token);
++    const user = authData?.user;
++    if (!user) {
++      return jsonResponse({ error: "Unauthorized" }, 401);
++    }
++
+     const orderPayload = {
+       amount,
+       currency: "INR",
+@@ -122,6 +136,21 @@ serve(async (req) => {
+       );
+     }
+ 
++    // Persist the order: verify-razorpay-payment relies on this record.
++    const { error: saveError } = await admin.from("payment_orders").insert({
++      order_id: order.id,
++      user_id: user.id,
++      item_type: type,
++      item_id: itemId,
++      amount: order.amount,
++      currency: order.currency,
++      status: "created",
++    });
++    if (saveError) {
++      console.error("payment_orders insert failed:", saveError.message);
++      return jsonResponse({ error: "Unable to save payment order" }, 500);
++    }
++
+     return jsonResponse({
+       id: order.id,
+       amount: order.amount,
+diff --git a/supabase/functions/verify-razorpay-payment/index.ts b/supabase/functions/verify-razorpay-payment/index.ts
+new file mode 100644
+index 0000000..e2f1d64
+--- /dev/null
++++ b/supabase/functions/verify-razorpay-payment/index.ts
+@@ -0,0 +1,125 @@
++import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
++import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
++
++const cors = {
++  "Access-Control-Allow-Origin": "*",
++  "Access-Control-Allow-Headers":
++    "authorization, x-client-info, apikey, content-type",
++  "Access-Control-Allow-Methods": "POST, OPTIONS",
++  "Content-Type": "application/json",
++};
++const json = (d: Record<string, unknown>, s = 200) =>
++  new Response(JSON.stringify(d), { status: s, headers: cors });
++
++async function hmacHex(secret: string, msg: string) {
++  const key = await crypto.subtle.importKey(
++    "raw", new TextEncoder().encode(secret),
++    { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
++  );
++  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg));
++  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
++}
++function safeEqual(a: string, b: string) {
++  if (a.length !== b.length) return false;
++  let r = 0;
++  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
++  return r === 0;
++}
++
++serve(async (req) => {
++  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
++  try {
++    const admin = createClient(
++      Deno.env.get("SUPABASE_URL")!,
++      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
++    );
++    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
++    const user = (await admin.auth.getUser(token)).data?.user;
++    if (!user) return json({ error: "Unauthorized" }, 401);
++
++    const keyId = Deno.env.get("RAZORPAY_KEY_ID");
++    const keySecret = Deno.env.get("RAZORPAY_KEY_SECRET");
++    if (!keyId || !keySecret) return json({ error: "Payment service is not configured" }, 500);
++    const rzpAuth = `Basic ${btoa(`${keyId}:${keySecret}`)}`;
++
++    const { paymentId, orderId, signature, type, itemId, recover } = await req.json();
++    let orders: any[] = [];
++    let wantPaymentId: string | null = null;
++
++    if (recover === true) {
++      // Recovery: a captured payment may exist for a recent unsettled order.
++      const { data } = await admin.from("payment_orders").select("*")
++        .eq("user_id", user.id).eq("item_type", type).eq("item_id", itemId)
++        .eq("status", "created")
++        .gte("created_at", new Date(Date.now() - 24 * 3600 * 1000).toISOString())
++        .order("created_at", { ascending: false }).limit(5);
++      orders = data ?? [];
++    } else {
++      if (![paymentId, orderId, signature].every((v) => typeof v === "string" && v)) {
++        return json({ verified: false, error: "Incomplete payment details" }, 400);
++      }
++      const { data } = await admin.from("payment_orders").select("*")
++        .eq("order_id", orderId).eq("user_id", user.id).limit(1);
++      if (!data?.length) return json({ verified: false, error: "Order not found" }, 404);
++      const expected = await hmacHex(keySecret, `${orderId}|${paymentId}`);
++      if (!safeEqual(expected, signature)) {
++        return json({ verified: false, error: "Invalid payment signature" }, 400);
++      }
++      orders = data;
++      wantPaymentId = paymentId;
++    }
++
++    for (const order of orders) {
++      // Razorpay is the source of truth for payment status.
++      let pay: any = null;
++      if (order.status !== "paid") {
++        const r = await fetch(
++          `https://api.razorpay.com/v1/orders/${order.order_id}/payments`,
++          { headers: { Authorization: rzpAuth } },
++        );
++        if (!r.ok) continue;
++        pay = ((await r.json()).items ?? []).find((p: any) =>
++          p.status === "captured" && p.amount === order.amount &&
++          p.currency === order.currency && (!wantPaymentId || p.id === wantPaymentId)
++        );
++        if (!pay) continue;
++      }
++      const payId = pay?.id ?? order.payment_id ?? wantPaymentId;
++
++      const { data: course } = await admin.from("courses")
++        .select("id,title,subject").eq("id", order.item_id).maybeSingle();
++      if (!course) return json({ verified: false, error: "Course not found" }, 404);
++      const name = order.item_type === "bundle" ? course.title : (course.subject || course.title);
++
++      const { data: dup } = await admin.from("purchases").select("id")
++        .eq("payment_id", payId).limit(1);
++      if (!dup?.length) {
++        const now = new Date();
++        const exp = new Date(now.getTime() + 30 * 86400000).toISOString(); // existing 30-day rule
++        const row = {
++          user_id: user.id, course_id: course.id, course_name: name,
++          payment_id: payId, amount: Math.round(order.amount / 100),
++          status: "active", purchased_at: now.toISOString(),
++          valid_until: exp, expires_at: exp,
++        };
++        // Reuse an existing row for this user+course (renewal / old NULL course_id row).
++        const { data: rows } = await admin.from("purchases").select("id,course_id,course_name")
++          .eq("user_id", user.id).or(`course_id.eq.${course.id},course_id.is.null`);
++        const existing = rows?.find((r: any) => r.course_id === course.id || r.course_name === name);
++        const { error } = existing
++          ? await admin.from("purchases").update(row).eq("id", existing.id)
++          : await admin.from("purchases").insert(row);
++        if (error && error.code !== "23505") throw new Error(error.message);
++      }
++      await admin.from("payment_orders")
++        .update({ status: "paid", payment_id: payId }).eq("order_id", order.order_id);
++      return json({ verified: true, paymentId: payId, orderId: order.order_id });
++    }
++
++    // Not captured yet (or nothing to recover): never unlock.
++    return json({ verified: false, pending: recover !== true });
++  } catch (e) {
++    console.error("verify error:", e instanceof Error ? e.message : "unknown");
++    return json({ verified: false, error: "Verification failed" }, 500);
++  }
++});
+diff --git a/supabase_payment_fix.sql b/supabase_payment_fix.sql
+new file mode 100644
+index 0000000..e25c85a
+--- /dev/null
++++ b/supabase_payment_fix.sql
+@@ -0,0 +1,28 @@
++CREATE TABLE IF NOT EXISTS public.payment_orders (
++  order_id text PRIMARY KEY,
++  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
++  item_type text NOT NULL,
++  item_id text NOT NULL,
++  amount integer NOT NULL,
++  currency text NOT NULL DEFAULT 'INR',
++  status text NOT NULL DEFAULT 'created',
++  payment_id text,
++  created_at timestamptz NOT NULL DEFAULT now()
++);
++-- If the table already existed, make sure the columns used by the functions exist.
++ALTER TABLE public.payment_orders
++  ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS item_type text,
++  ADD COLUMN IF NOT EXISTS item_id text, ADD COLUMN IF NOT EXISTS amount integer,
++  ADD COLUMN IF NOT EXISTS currency text DEFAULT 'INR', ADD COLUMN IF NOT EXISTS status text DEFAULT 'created',
++  ADD COLUMN IF NOT EXISTS payment_id text, ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now();
++CREATE UNIQUE INDEX IF NOT EXISTS payment_orders_order_id_key ON public.payment_orders(order_id);
++ALTER TABLE public.payment_orders ENABLE ROW LEVEL SECURITY; -- no policies: service role only
++
++-- Columns read by the app's access check (course_name / valid_until / status) and by the functions.
++ALTER TABLE public.purchases
++  ADD COLUMN IF NOT EXISTS course_name text, ADD COLUMN IF NOT EXISTS payment_id text,
++  ADD COLUMN IF NOT EXISTS amount integer, ADD COLUMN IF NOT EXISTS status text DEFAULT 'active',
++  ADD COLUMN IF NOT EXISTS valid_until timestamptz, ADD COLUMN IF NOT EXISTS expires_at timestamptz;
++-- One purchase row per Razorpay payment (prevents duplicates from retries/races).
++CREATE UNIQUE INDEX IF NOT EXISTS purchases_payment_id_key
++  ON public.purchases(payment_id) WHERE payment_id IS NOT NULL;
