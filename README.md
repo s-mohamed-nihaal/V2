@@ -1,21 +1,22 @@
-<<<<<<< HEAD
-# unani_academy
+# Unani Academy
 
-A new Flutter project.
+Flutter app for BUMS study materials, using Supabase and Razorpay.
 
-## Getting Started
+## Release signing
+Create an upload keystore once and keep a backup:
 
-This project is a starting point for a Flutter application.
+    keytool -genkey -v -keystore android/upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
 
-A few resources to get you started if this is your first Flutter project:
+Create `android/key.properties` (never commit it):
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+    storeFile=upload-keystore.jks
+    storePassword=...
+    keyPassword=...
+    keyAlias=upload
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
-=======
-# Unani-Academy
->>>>>>> 0626b5ae73f8707e8b8710a4dccc7575217e3b3e
+For GitHub Actions, add the secrets `KEYSTORE_BASE64` (`base64 -w0 android/upload-keystore.jks`),
+`KEYSTORE_PASSWORD`, `KEY_PASSWORD` and `KEY_ALIAS`.
+
+## Build
+    flutter pub get
+    flutter build appbundle --release

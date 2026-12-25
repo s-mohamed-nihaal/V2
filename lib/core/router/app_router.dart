@@ -1,3 +1,4 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -111,6 +112,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/admin_dashboard',
         name: 'admin_dashboard',
+        redirect: (context, state) {
+          final user = Supabase.instance.client.auth.currentUser;
+          return user?.appMetadata['role'] == 'admin' ? null : '/login';
+        },
         builder: (context, state) => const AdminPanel(),
       ),
       GoRoute(

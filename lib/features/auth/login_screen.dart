@@ -26,12 +26,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     setState(() => _isLoading = true);
     
     try {
-      // Special admin handling
-      if (email == 'admin@unaniacademy.com' && password == 'admin123') {
-        if (mounted) context.go('/admin_dashboard');
-        return;
-      }
-
       debugPrint('Attempting login for: $email');
       final response = await Supabase.instance.client.auth.signInWithPassword(
         email: email,
@@ -40,7 +34,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       
       if (response.user != null) {
         debugPrint('Login successful for: ${response.user!.email}');
-        if (mounted) context.go('/home');
+        if (mounted) {
+          final isAdmin = response.user!.appMetadata['role'] == 'admin';
+          context.go(isAdmin ? '/admin_dashboard' : '/home');
+        }
       }
     } catch (e) {
       debugPrint('Login error: $e');

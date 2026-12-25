@@ -25,8 +25,22 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
         
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
+          printf 'storeFile=upload-keystore.jks\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+
       - name: Build APK
         run: flutter build apk --release --no-tree-shake-icons
+
+      - name: Build App Bundle (for Play)
+        run: flutter build appbundle --release --no-tree-shake-icons
         
       - name: Build Web
         run: flutter build web --release
@@ -37,6 +51,12 @@ jobs:
           name: release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           
+      - name: Upload App Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+
       - name: Upload Web Build
         uses: actions/upload-artifact@v4
         with:

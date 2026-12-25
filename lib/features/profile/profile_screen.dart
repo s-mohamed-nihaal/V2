@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/theme/app_theme.dart';
 import '../auth/data/auth_repository.dart';
 
@@ -78,6 +79,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                   const SizedBox(height: 32),
                   _buildLogoutButton(context, ref),
+                  const SizedBox(height: 12),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => _confirmDeleteAccount(context, ref),
+                      child: const Text('Delete Account', style: TextStyle(color: Colors.redAccent)),
+                    ),
+                  ),
                   const SizedBox(height: 60),
                 ],
               ),
@@ -199,6 +207,48 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmDeleteAccount(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Account'),
+        content: const Text(
+          'This permanently deletes your account and purchase history. '
+          'You will lose access to purchased content. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await Supabase.instance.client.functions.invoke('delete-account');
+    } catch (e) {
+      debugPrint('Account deletion failed: $e');
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not delete your account. Please try again or contact support.')),
+      );
+      return;
+    }
+
+    // The server account is gone; clear the local session.
+    try {
+      await Supabase.instance.client.auth.signOut(scope: SignOutScope.local);
+    } catch (e) {
+      debugPrint('Local sign-out after deletion: $e');
+    }
+    ref.invalidate(userProfileProvider);
+    if (context.mounted) context.go('/login');
+    messenger.showSnackBar(const SnackBar(content: Text('Your account has been deleted.')));
   }
 
   void _showLogoutDialog(BuildContext context, WidgetRef ref) {

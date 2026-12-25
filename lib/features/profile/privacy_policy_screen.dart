@@ -42,7 +42,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
                 title: 'Data Collection & Usage',
                 content:
                     'At Unani Academy, we prioritize the protection of your personal and educational data. '
-                    'We only collect essential information such as your name, email address, and academic year '
+                    'We only collect essential information such as your name, email address, and phone number '
                     'to provide you with personalized study materials and premium combos.\n\n'
                     'Your usage patterns and purchase history are securely stored in our cloud databases and '
                     'never sold to third-party advertisers.',
@@ -84,7 +84,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'If you have further questions or require account deletion, please email us at support@unaniacademy.com.',
+                      'You can delete your account from Profile > Delete Account. For other questions, email support@unaniacademy.com.',
                       style: TextStyle(color: Colors.grey.shade800, height: 1.5, fontSize: 13),
                     ),
                   ],
