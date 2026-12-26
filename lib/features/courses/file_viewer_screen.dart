@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -201,7 +202,9 @@ class _FileViewerScreenState extends ConsumerState<FileViewerScreen> with Screen
             ),
             const SizedBox(height: 8),
             const Text(
-              'A verified payment is required to view this premium material.',
+              canPurchase
+                  ? 'A verified payment is required to view this premium material.'
+                  : 'This material is not included in your account.',
               style: TextStyle(color: Colors.grey),
               textAlign: TextAlign.center,
             ),

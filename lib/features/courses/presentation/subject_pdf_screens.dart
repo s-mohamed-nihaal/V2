@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -238,14 +239,18 @@ class _PremiumAccessLockedView extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              isSignedIn
+              !canPurchase
+                  ? (isSignedIn
+                      ? 'This content is not included in your account.'
+                      : 'Please sign in to view your content.')
+                  : isSignedIn
                   ? 'A verified payment is required to access premium PDFs and attachments for $subject.'
                   : 'Please sign in and complete payment to access premium PDFs for $subject.',
               style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
-            SizedBox(
+            if (canPurchase || !isSignedIn) SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
                 onPressed: () {
@@ -287,7 +292,7 @@ class _PremiumAccessLockedView extends StatelessWidget {
             const SizedBox(height: 12),
             TextButton(
               onPressed: onRetryVerification,
-              child: const Text('Re-check Payment Status'),
+              child: const Text(canPurchase ? 'Re-check Payment Status' : 'Refresh'),
             ),
           ],
         ),

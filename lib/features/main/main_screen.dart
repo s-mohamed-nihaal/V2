@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
@@ -13,7 +14,7 @@ class MainScreen extends ConsumerWidget {
   final List<Widget> _pages = const [
     HomeScreen(),
     CoursesScreen(),
-    SubscriptionScreen(),
+    if (canPurchase) SubscriptionScreen(),
     ProfileScreen(),
   ];
 
@@ -75,11 +76,12 @@ class MainScreen extends ConsumerWidget {
               activeIcon: Icon(Icons.book_rounded),
               label: 'Subjects',
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.stars_outlined),
-              activeIcon: Icon(Icons.stars_rounded),
-              label: 'Bundles',
-            ),
+            if (canPurchase)
+              BottomNavigationBarItem(
+                icon: Icon(Icons.stars_outlined),
+                activeIcon: Icon(Icons.stars_rounded),
+                label: 'Bundles',
+              ),
             BottomNavigationBarItem(
               icon: Icon(Icons.person_outline),
               activeIcon: Icon(Icons.person_rounded),

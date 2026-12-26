@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -119,7 +120,7 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
         );
       }
     } else {
-      if (_isLoading) return;
+      if (!canPurchase || _isLoading) return;
 
       if (_redirectToPremiumPdfs &&
           Supabase.instance.client.auth.currentUser == null) {
@@ -274,7 +275,7 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
                           ],
                         ),
                       ),
-                      if (!_isPurchased)
+                      if (canPurchase && !_isPurchased)
                         Text(
                           '₹${price.toStringAsFixed(0)}',
                           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -339,7 +340,7 @@ class _CourseDetailScreenState extends ConsumerState<CourseDetailScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: SafeArea(
+      bottomNavigationBar: !canPurchase && !_isPurchased ? null : SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           child: SizedBox(

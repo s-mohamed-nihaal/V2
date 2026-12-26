@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -435,6 +436,13 @@ class SubjectNotesScreen extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 18),
+          if (!canPurchase)
+            Text(
+              'This content is not included in your account.',
+              style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+              textAlign: TextAlign.center,
+            )
+          else
           Container(
             decoration: BoxDecoration(
               gradient: AppTheme.accentGradient,

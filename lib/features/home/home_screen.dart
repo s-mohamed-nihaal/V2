@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -50,7 +51,7 @@ class HomeScreen extends ConsumerWidget {
             children: [
               _buildHeader(context, userProfile),
               const SizedBox(height: 24),
-              _buildPackagesBanner(context, ref),
+              if (canPurchase) _buildPackagesBanner(context, ref),
               const SizedBox(height: 24),
               _buildSectionTitle('📚 Recently Uploaded', context, onTap: () {
                 ref.read(mainNavigationProvider.notifier).state = 1;
@@ -342,7 +343,7 @@ class HomeScreen extends ConsumerWidget {
                                 style: TextStyle(color: Colors.grey[600], fontSize: 12),
                               ),
                               const SizedBox(height: 8),
-                              Text(
+                              if (canPurchase) Text(
                                 '₹${course.price.toStringAsFixed(0)}',
                                 style: const TextStyle(
                                   color: AppTheme.accentColor,

@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,7 +58,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           // Set index to 3 (Profile)
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            ref.read(mainNavigationProvider.notifier).state = 3;
+            ref.read(mainNavigationProvider.notifier).state = canPurchase ? 3 : 2;
           });
           return const MainScreen();
         },

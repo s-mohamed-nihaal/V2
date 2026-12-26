@@ -1,3 +1,4 @@
+import 'package:unani_academy/core/constants/purchase_config.dart';
 import 'package:flutter/material.dart';
 import '../../features/main/nav_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,7 +17,9 @@ void showExpiryDialog(BuildContext context, WidgetRef ref) {
         ],
       ),
       content: const Text(
-        'Your plan has expired. Renew to continue accessing premium content and materials.',
+        canPurchase
+            ? 'Your plan has expired. Renew to continue accessing premium content and materials.'
+            : 'Your plan has expired.',
         textAlign: TextAlign.center,
       ),
       actions: [
@@ -31,10 +34,10 @@ void showExpiryDialog(BuildContext context, WidgetRef ref) {
             ),
             onPressed: () {
               Navigator.pop(context);
-              // Switch to subscription tab
-              ref.read(mainNavigationProvider.notifier).state = 3; // Assuming 3 is Subscription tab
+              // Switch to the Bundles tab (web only)
+              if (canPurchase) ref.read(mainNavigationProvider.notifier).state = 2;
             },
-            child: const Text('Renew Now', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(canPurchase ? 'Renew Now' : 'OK', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ),
       ],
